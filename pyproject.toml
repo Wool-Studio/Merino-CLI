@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "merino-trainer"
-version = "1.0.0"
-description = "RL training pipeline for Merino experts + MoE router + joint tune"
+version = "1.0.1"
+description = "RL training pipeline for 500 Merino experts + MoE router + joint tune"
 requires-python = ">=3.10"
 readme = "README.md"
 
