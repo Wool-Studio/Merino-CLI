@@ -68,14 +68,36 @@ def parse_routing(text: str, valid_ids) -> List[str]:
     return ids
 
 
-def routing_reward_fn(gold_map: dict, valid_ids, partial_credit: float = 0.6,
-                      max_experts: int = 4, bloat_penalty: float = 0.2):
+def routing_reward_fn(gold_map: dict, valid_ids, partial_credit: float = None,
+                      max_experts: int = None, bloat_penalty: float = None):
     """Reward for router completions.
 
     1.0 = exact set match with gold experts, partial Jaccard credit otherwise,
     0.0 if nothing parseable, and a penalty when the router activates too many
     experts (a router that activates everything is not a router).
+
+    `merino config` -> Train config -> RL rewards can override partial_credit
+    and bloat_penalty; max_experts falls back to the saved config too.
     """
+    try:
+        import ux
+        rules = ux.load_config().get("rl_rewards", {}) or {}
+    except Exception:
+        rules = {}
+
+    def _num(rules_key, default, cast=float):
+        try:
+            return cast(rules.get(rules_key, default))
+        except (TypeError, ValueError):
+            return cast(default)
+
+    if partial_credit is None:
+        partial_credit = _num("partial_credit", 0.6)
+    if bloat_penalty is None:
+        bloat_penalty = _num("bloat_penalty", 0.2)
+    if max_experts is None:
+        max_experts = _num("max_experts", 4, int)
+
     def reward_fn(prompts, completions, **kwargs):
         rewards = []
         for prompt, completion in zip(prompts, completions):

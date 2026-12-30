@@ -324,6 +324,21 @@ def main():
           f"{ux.bold('merino train --retry-failed')}")
     ux.log(f"pipeline done: {ok} ok, {len(failed)} failed")
 
+    # automatic virtual model: compute stats from the run and package the
+    # tunnel .gguf so a drop-in model is ready without any manual step
+    if ux.load_config().get("auto_gguf", True):
+        try:
+            import gguf as gguf_mod
+            gguf_path, manifest = gguf_mod.build_tunnel(
+                registry=args.registry, work_dir=args.work_dir,
+                name="merino-moe", quant=quant,
+                out_dir=os.path.abspath(args.work_dir))
+            ux.ok(f"tunnel model auto-built: {gguf_path}")
+            ux.info("drop it into LM Studio (or serve it): "
+                    f"{ux.bold(gguf_path)}")
+        except Exception as exc:
+            ux.warn(f"auto tunnel export failed: {exc}")
+
 
 if __name__ == "__main__":
     main()

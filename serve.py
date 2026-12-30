@@ -91,7 +91,7 @@ class MerinoEngine:
                  router_dir=None, student_dir=None, quant="int4", fake=False,
                  retained=None, cache_size=DEFAULT_CACHE_SIZE,
                  parallel=DEFAULT_PARALLEL, boundary_fn=None,
-                 max_inflight=DEFAULT_MAX_INFLIGHT):
+                 max_inflight=DEFAULT_MAX_INFLIGHT, max_experts=None):
         self.registry_path = registry_path
         self.base_model = base_model
         self.runs_dir = runs_dir
@@ -101,6 +101,9 @@ class MerinoEngine:
         self.fake = fake
         # if set, the router may only activate these (retained) experts
         self.retained = set(retained) if retained else None
+        # if set, the router may activate at most this many experts per query
+        # (merino_config.json "max experts"; 0/None = uncapped)
+        self.max_experts = int(max_experts) if max_experts else None
         self.router = None
         self.composer = None
         self.tokenizer = None
@@ -176,6 +179,8 @@ class MerinoEngine:
                    else self.router.route(query))
         if self.retained:
             ids = [i for i in ids if i in self.retained]
+        if self.max_experts:
+            ids = ids[:self.max_experts]
         return ids
 
     def expert_answer(self, query: str, expert_id: str) -> str:
@@ -460,11 +465,8 @@ class MerinoEngine:
         return ids[:2]
 
 
-def build_engine_from_manifest(model_dir):
-    """Read an exported virtual-model folder and build the engine from it."""
-    manifest_path = os.path.join(model_dir, "merino_manifest.json")
-    with open(manifest_path, "r", encoding="utf-8") as fh:
-        m = json.load(fh)
+def _engine_from_manifest(m):
+    """Build a MerinoEngine from a virtual-model manifest dict."""
     return MerinoEngine(
         registry_path=m.get("registry", "merino_experts.json"),
         base_model=m.get("base_model", "Qwen/Qwen4-35B-A3B"),
@@ -474,7 +476,27 @@ def build_engine_from_manifest(model_dir):
         quant=m.get("quant", "int4"),
         fake=bool(m.get("fake", False)),
         retained=m.get("retained_experts") or None,
-        max_inflight=int(m.get("max_inflight", DEFAULT_MAX_INFLIGHT)))
+        max_inflight=int(m.get("max_inflight", DEFAULT_MAX_INFLIGHT)),
+        max_experts=int(m.get("max_experts") or 0) or None)
+
+
+def build_engine_from_manifest(model_dir):
+    """Read an exported virtual-model folder and build the engine from it."""
+    manifest_path = os.path.join(model_dir, "merino_manifest.json")
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        m = json.load(fh)
+    return _engine_from_manifest(m)
+
+
+def build_engine_from_gguf(gguf_path):
+    """Read a merino tunnel .gguf (manifest embedded in metadata) and serve it.
+
+    The gguf is the drop-in 'model': unzip into a models directory and point
+    merino serve at the file — tokenizer/router/experts config travels inside.
+    """
+    import gguf as gguf_mod
+    m = gguf_mod.manifest_from_gguf(gguf_path)
+    return _engine_from_manifest(m)
 
 
 # ---------------- HTTP surface (OpenAI-compatible) ----------------
@@ -645,7 +667,8 @@ def build_parser():
     p = argparse.ArgumentParser(
         description="merino serve: run the tokenizer+router+experts stack as one model")
     p.add_argument("--model-dir", help="exported virtual-model folder "
-                   "(merino_manifest.json); overrides the flags below")
+                   "(merino_manifest.json) or merino tunnel .gguf; "
+                   "overrides the flags below")
     p.add_argument("--registry", default="merino_experts.json")
     p.add_argument("--base-model", default="Qwen/Qwen4-35B-A3B")
     p.add_argument("--runs-dir", default="runs")
@@ -665,6 +688,9 @@ def build_parser():
     p.add_argument("--max-inflight", type=int, default=DEFAULT_MAX_INFLIGHT,
                    help=f"in-flight requests before 503 busy (default "
                         f"{DEFAULT_MAX_INFLIGHT})")
+    p.add_argument("--max-experts", type=int, default=None,
+                   help="cap experts activated per query (0 = uncapped; "
+                        "falls back to merino_config.json 'max_experts')")
     p.add_argument("--verbose", action="store_true",
                    help="log every request to stderr")
     return p
@@ -672,16 +698,31 @@ def build_parser():
 
 if __name__ == "__main__":
     args = build_parser().parse_args()
+    # saved config (merino config menu) supplies defaults for the serving knobs
+    try:
+        import ux
+        cfg = ux.load_config()
+    except Exception:
+        cfg = {}
+    cfg_router = args.router_dir or cfg.get("router_dir") or None
+    cfg_max_experts = (args.max_experts if args.max_experts is not None
+                       else int(cfg.get("max_experts") or 0) or None)
     if args.model_dir:
-        engine = build_engine_from_manifest(args.model_dir)
+        if args.model_dir.endswith(".gguf"):
+            engine = build_engine_from_gguf(args.model_dir)
+        else:
+            engine = build_engine_from_manifest(args.model_dir)
         if args.fake:
             engine.fake = True
+        if cfg_max_experts is not None:
+            engine.max_experts = cfg_max_experts
         engine.load()
     else:
         engine = MerinoEngine(args.registry, args.base_model, args.runs_dir,
-                              router_dir=args.router_dir, quant=args.quant,
+                              router_dir=cfg_router, quant=args.quant,
                               fake=args.fake,
                               cache_size=0 if args.no_cache else args.cache_size,
                               parallel=args.parallel,
-                              max_inflight=args.max_inflight).load()
+                              max_inflight=args.max_inflight,
+                              max_experts=cfg_max_experts).load()
     serve(args.host, args.port, engine, args.model_name, verbose=args.verbose)

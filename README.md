@@ -1,20 +1,18 @@
 # Merino
 
-**Registry-driven Mixture-of-Experts, trained entirely by RL, served as ONE model.**
+**500-expert Mixture-of-Experts, trained entirely by RL, served as ONE model.**
 
-Merino trains the specialists defined in your `merino_experts.json` registry as
+Merino trains the 500 specialists proposed in `merino_experts.json` as
 independently-trained experts, trains a router that decides which experts a
 question needs per *turn*, and serves the whole stack — tokenizer → router →
 activated experts → composer — behind an OpenAI-compatible HTTP API, so any
 tool that speaks OpenAI can talk to it as a single model.
 
 - **License:** [AGPL-3.0-or-later](LICENSE)
-- **Version:** 1.0.0 (`merino -v`)
+- **Version:** 1.1.0 (`merino -v`)
 - **Python:** 3.10+ (3.9 and older will not run)
 
 ---
-
-> **Release note:** No expert registry ships with this build. Provide your own `merino_experts.json` (schema_version 1.0) — place it in the working directory or next to the CLI, or pass `--registry /path/to/file`. Run `python3 doctor.py` to validate it.
 
 ## Table of contents
 
@@ -43,7 +41,7 @@ Three trained components, one serving surface:
 
 | Component | What it is | How it's trained |
 |---|---|---|
-| **Experts** (one per registry entry) | LoRA adapters on the base model, one per registry entry | RL (GRPO) on verified Q&A pairs only — no reasoning data |
+| **Experts** (500) | LoRA adapters on the base model, one per registry entry | RL (GRPO) on verified Q&A pairs only — no reasoning data |
 | **Router** | Picks the expert set for each turn | RL where reward = routing-set accuracy |
 | **Student** | Final answerer that sees the router's activated experts | Joint RL over all merged gold data (`train-tune`) |
 
@@ -127,7 +125,7 @@ pip install -e .      # gives you the same global `merino`
 ## Quick start
 
 ```bash
-merino -v                    # merino 1.0.0
+merino -v                    # merino 1.1.0
 merino doctor --fix          # self-heal configs, registry, runs/ tree
 merino status                # dashboard: what's trained, retained, failed
 
@@ -152,8 +150,10 @@ merino train
 | `merino ask` | Interactive, turn-aware Q&A session through the trained router |
 | `merino serve [...]` | OpenAI-compatible server: tokenizer + router + experts as one model |
 | `merino export [...]` | Write a drop-in virtual-model folder |
+| `merino gguf [...]` | Package the stack as a GGUF tunnel `.gguf` + drop-in zip (LM Studio ready) |
 | `merino status [--verbose]` | Dashboard over `runs/`: retained/dropped experts, router + tune state |
-| `merino config [--reset]` | Show / reset saved `merino_config.json` |
+| `merino config` | Interactive menu: train config (quant / RL rewards / experts), import expert, swap router, max experts |
+| `merino config --show / --reset` | Show / reset saved `merino_config.json` |
 | `merino doctor [--fix]` | Diagnose & repair configs, registry, runs/ tree, runtime feedback |
 | `merino -v` / `--version` | Print version |
 
@@ -166,6 +166,7 @@ Every subcommand takes `-h` for its own full help: `merino serve -h`,
 merino serve --port 8899                 # from a trained runs/ tree
 merino serve --fake --port 8899          # no GPU: deterministic stub answers
 merino serve --model-dir merino-moe      # from an exported virtual-model folder
+merino serve --model-dir merino-moe.gguf # from a GGUF tunnel model
 ```
 
 ### Endpoints
@@ -222,10 +223,11 @@ quality feeds the next retention pass.
 | `--runs-dir` / `--router-dir` | `runs` / auto | Where trained adapters live |
 | `--quant` | `int4` | `int4` (QLoRA), `int8`, or `bf16` |
 | `--fake` | off | Deterministic stub answers, no model loading |
-| `--model-dir` | — | Serve an exported virtual-model folder instead of a runs/ tree |
+| `--model-dir` | — | Serve an exported virtual-model folder **or a `.gguf` tunnel** instead of a runs/ tree |
 | `--cache-size` / `--no-cache` | `256` | Bounded LRU answer cache |
 | `--parallel` | `4` | Expert inference threads |
 | `--max-inflight` | `32` | In-flight requests before `503 server busy` |
+| `--max-experts` | config / 4 | Cap experts activated per query (0 = uncapped) |
 | `--verbose` | off | Log every request to stderr |
 
 ## Training the experts
@@ -275,17 +277,6 @@ experts) · `--force` (redo an already-trained expert) · `--rescrape` ·
 `--seed` (fixed seeds) · experts with existing `metrics.json` are skipped, so
 long runs are checkpoint/resume-safe.
 
-### Safeguards (beyond the basic plan)
-
-- Persistent cross-expert **question dedup** (`runs/data/seen_questions.json`)
-- **Checkpoint/resume**: trained experts are skipped (`--force` to redo);
-  datasets reused unless `--rescrape`
-- Teacher responses parsed **defensively** (JSON extraction tolerates fences)
-- Fixed seeds (`--seed`), deterministic training order, `report_to=none`
-- Source corroboration **fetches the URLs** and checks content overlap instead
-  of trusting the teacher's citation (anti-hallucination)
-- Per-round **teacher health monitor** call, separate from the stop decision
-
 ## Training the router & tuning
 
 ```bash
@@ -317,6 +308,33 @@ Writes a folder (`config.json` + `merino_manifest.json` + README) capturing
 the base model, quant, router, composer, and the retained-experts list. When
 a manifest lists `retained_experts`, the router may only activate those;
 queries outside the retained set fall back to the base model.
+
+### GGUF tunnel models (`merino gguf`)
+
+```bash
+merino gguf --name merino-moe --out-dir dist
+merino serve --model-dir dist/merino-moe.gguf
+```
+
+`merino gguf` writes the stack as a **real GGUF v3 container** whose metadata
+embeds the manifest (base model, quant, router, retained experts, max experts,
+plus live **stats** computed from `runs/`: retained/dropped counts, router and
+student state, data volume) — a *tunnel*: the file itself carries the model
+blueprint, and requests are piped into tokenizer → router → experts by
+`merino serve`. It also builds a drop-in zip (`<name>-gguf.zip`) with the
+`.gguf`, launcher scripts (`start-tunnel.sh` / `.bat`) and an LM Studio
+readme: unzip it into your models directory (`~/.lmstudio/models/<you>/`),
+run the launcher, and point any OpenAI-compatible app at
+`http://localhost:8899/v1`.
+
+**Privacy:** the manifest is stored as an encoded blob, not plaintext JSON.
+Casual inspection of the `.gguf` (strings, hex editor, LM Studio's file list)
+shows only generic keys — model name, endpoint, base model, quant, expert
+*count* — never expert ids/names, registry paths, or router locations.
+(Obfuscation, not cryptography: the CLI holds the decoder.) The export is also
+**automatic**: at the end of a successful `merino train` run, the stats are
+computed and `runs/merino-moe.gguf` + drop-in zip are built with no manual
+step (toggle: `merino config` → Train config → Automatic tunnel export).
 
 ## Turn-aware routing
 
@@ -373,12 +391,34 @@ per-expert processes) only means replacing `_run_experts`.
 ## Configuration
 
 `merino_config.json` (next to the CLI) persists host/port/teacher-model/quant
-between runs; the train menus prefill from it.
+between runs; the train menus prefill from it. `merino config` opens an
+interactive menu:
 
 ```bash
-merino config          # show current config
-merino config --reset  # wipe it
+merino config            # menu: include new expert / swap router / max experts
+merino config --show     # print the saved config without the menu
+merino config --reset    # wipe it
 ```
+
+- **Train config** — sub-menu for training defaults:
+  - **Number type** — quantization to train at (INT4 default, INT8, BF16);
+    the train pipeline prefills from it.
+  - **RL rewards** — enter a rule and its reward value. Known names are
+    wired into the trainers: `max_ratio` / `verbose_penalty` (expert RL),
+    `partial_credit` / `bloat_penalty` (router RL). Unknown names are
+    stored but have no effect yet.
+  - **Experts list** — add/remove registry experts interactively: name,
+    job (responsibility), urgency (L1–L5), area, objective, evaluation.
+    Ids are auto-generated (`<AREA>-L<n>-<nn>`), validated before saving,
+    and the registry path is configurable.
+  - **Automatic tunnel export** — on/off for building `merino-moe.gguf`
+    (with stats) at the end of every train run.
+- **Include new expert** — copy a downloaded/exported expert folder into
+  `runs/<slug>/`, deleting any old copy of the same expert first.
+- **Swap router** — point serving at a different trained router directory
+  (saved as `router_dir`, used by `merino serve` and future exports).
+- **Max experts** — cap how many experts may be activated at once
+  (saved as `max_experts`, applied by `merino serve` and exported models).
 
 Corrupt config is auto-quarantined (`.bad`) by `merino doctor --fix`.
 

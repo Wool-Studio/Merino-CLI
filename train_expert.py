@@ -72,8 +72,26 @@ def _numeric_match(candidate: str, reference: str) -> bool:
     return all(any(abs(a - b) <= max(1e-6, 0.01 * abs(b)) for b in r) for a in c[:len(r)])
 
 
-def make_reward_fn(answer_map: dict, max_ratio: float = 2.5):
-    """Reward = answer correctness. No reasoning reward, on purpose."""
+def make_reward_fn(answer_map: dict, max_ratio: float = None):
+    """Reward = answer correctness. No reasoning reward, on purpose.
+
+    `merino config` -> Train config -> RL rewards can override max_ratio and
+    verbose_penalty (keys of the same name in the saved config's rl_rewards).
+    """
+    try:
+        import ux
+        rules = ux.load_config().get("rl_rewards", {}) or {}
+    except Exception:
+        rules = {}
+    if max_ratio is None:
+        try:
+            max_ratio = float(rules.get("max_ratio", 2.5))
+        except (TypeError, ValueError):
+            max_ratio = 2.5
+    try:
+        verbose_penalty = float(rules.get("verbose_penalty", -0.5))
+    except (TypeError, ValueError):
+        verbose_penalty = -0.5
 
     def reward_fn(prompts, completions, **kwargs):
         rewards = []
@@ -88,7 +106,9 @@ def make_reward_fn(answer_map: dict, max_ratio: float = 2.5):
                 rewards.append(1.0)
             elif cand:
                 # answers-only: penalize completions that sprawl like a CoT
-                rewards.append(-0.5 if len(cand) > max_ratio * len(normalize(ref)) + 60 else 0.0)
+                rewards.append(verbose_penalty
+                               if len(cand) > max_ratio * len(normalize(ref)) + 60
+                               else 0.0)
             else:
                 rewards.append(0.0)
         return rewards
