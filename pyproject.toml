@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "merino-trainer"
+version = "1.0.0"
+description = "RL training pipeline for Merino experts + MoE router + joint tune"
+requires-python = ">=3.10"
+readme = "README.md"
+
+# heavy deps live in requirements.txt (torch/transformers/trl/... are opt-in);
+# the CLI, doctor and status run on the stdlib alone.
+dependencies = []
+
+[project.scripts]
+merino = "merino:main"
+
+[tool.setuptools]
+py-modules = [
+    "merino",
+    "run_pipeline",
+    "train_expert",
+    "train_router",
+    "train_tune",
+    "routing",
+    "registry_parser",
+    "teacher_client",
+    "data_pipeline",
+    "doctor",
+    "ux",
+    "tui",
+]

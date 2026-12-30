@@ -1,0 +1,10 @@
+torch>=2.4
+transformers>=4.44
+trl>=0.11
+peft>=0.12
+bitsandbytes>=0.43 ; platform_system == "Linux"
+accelerate>=0.33
+datasets>=2.20
+beautifulsoup4>=4.12
+# optional: unsloth (for faster QLoRA kernels / serving the teacher)
+# unsloth @ git+https://github.com/unslothai/unsloth.git

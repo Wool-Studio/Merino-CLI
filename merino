@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Merino Contributors
+# See the LICENSE file for the full AGPL-3.0 text.
+# merino - CLI entry point. Run from the repo (./merino train), or make it
+# global via ./install.sh (symlink) or `pip install -e .` (console script).
+SRC="$0"
+if [ -L "$SRC" ]; then
+  # resolve symlink so `dirname` lands on the real repo, not ~/.local/bin
+  SRC=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SRC" 2>/dev/null || readlink "$SRC")
+fi
+DIR=$(cd "$(dirname "$SRC")" && pwd)
+
+# pick an interpreter: $PYTHON wins; else the newest python3.x >= 3.10 that
+# exists; else the first python3/python found (doctor will report the version)
+if [ -n "${PYTHON:-}" ]; then
+  PY="$PYTHON"
+else
+  PY=""
+  for c in python3.13 python3.12 python3.11 python3.10; do
+    if command -v "$c" >/dev/null 2>&1 \
+       && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+      PY="$c"; break
+    fi
+  done
+  if [ -z "$PY" ]; then
+    for c in python3 python; do
+      if command -v "$c" >/dev/null 2>&1 \
+         && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+        PY="$c"; break
+      fi
+    done
+  fi
+  if [ -z "$PY" ]; then
+    for c in python3 python; do
+      command -v "$c" >/dev/null 2>&1 && { PY="$c"; break; }
+    done
+  fi
+  PY="${PY:-python3}"
+fi
+exec "$PY" "$DIR/merino.py" "$@"
